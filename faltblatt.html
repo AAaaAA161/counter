@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<title>Faltblattanzeige</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+  /* Panels scale from viewport height.
+     Aspect ratio of one cell: 260:340 ≈ 0.765 wide : 1 tall.
+     Two cells + gap fill ~90vh height, constrained so they
+     don't exceed ~96vw width combined. */
+  --cell-h:  90vh;
+  --cell-w:  calc(var(--cell-h) * 0.765);
+  --half-h:  calc(var(--cell-h) / 2);
+  --font-sz: calc(var(--cell-h) * 0.912);
+  --gap:     calc(var(--cell-h) * 0.018);
+}
+
+html, body {
+  width: 100%; height: 100%;
+  background: #111;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+  overflow: hidden;
+}
+
+.panels {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+}
+
+/* ─── DIGIT CELL ─── */
+.digit-cell {
+  position: relative;
+  width:  var(--cell-w);
+  height: var(--cell-h);
+  perspective: calc(var(--cell-h) * 2.6);
+}
+
+.half {
+  position: absolute;
+  left: 0; width: 100%;
+  height: var(--half-h);
+  overflow: hidden;
+  background: #2c2c2c;
+}
+
+.back-top,    .front-top    { top: 0; }
+.back-bottom, .front-bottom { top: var(--half-h); }
+
+.back-top,    .front-top    { box-shadow: inset 0 -10px 20px rgba(0,0,0,0.3); }
+.back-bottom, .front-bottom { box-shadow: inset 0  10px 20px rgba(0,0,0,0.3); }
+
+.back-top, .back-bottom { z-index: 1; }
+
+.front-top {
+  z-index: 3;
+  transform-origin: bottom center;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.front-bottom {
+  z-index: 3;
+  transform-origin: top center;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* fold line */
+.digit-cell::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0;
+  top: calc(var(--half-h) - 1px);
+  height: 2px;
+  background: #111;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.char {
+  position: absolute;
+  width: 100%;
+  height: var(--cell-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Bebas Neue', 'Arial Black', sans-serif;
+  font-size: var(--font-sz);
+  color: #f5f5f5;
+  line-height: 1;
+}
+
+.back-top .char,    .front-top .char    { top: 0; }
+.back-bottom .char, .front-bottom .char { top: calc(var(--half-h) * -1); }
+
+/* ─── HINT ─── */
+.hint {
+  position: fixed;
+  bottom: 2vh;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: 'Courier New', monospace;
+  font-size: 1vh;
+  letter-spacing: 0.4em;
+  color: #2e2e2e;
+  text-transform: uppercase;
+  pointer-events: none;
+  white-space: nowrap;
+}
+</style>
+</head>
+<body>
+
+<div class="panels">
+  <div class="digit-cell" id="d1">
+    <div class="half back-top">     <div class="char" id="d1bt">&#160;</div></div>
+    <div class="half front-top">    <div class="char" id="d1ft">&#160;</div></div>
+    <div class="half back-bottom">  <div class="char" id="d1bb">&#160;</div></div>
+    <div class="half front-bottom"> <div class="char" id="d1fb">&#160;</div></div>
+  </div>
+
+  <div class="digit-cell" id="d2">
+    <div class="half back-top">     <div class="char" id="d2bt">&#160;</div></div>
+    <div class="half front-top">    <div class="char" id="d2ft">&#160;</div></div>
+    <div class="half back-bottom">  <div class="char" id="d2bb">&#160;</div></div>
+    <div class="half front-bottom"> <div class="char" id="d2fb">&#160;</div></div>
+  </div>
+</div>
+
+<div class="hint" id="hint">— klicken für vollbild —</div>
+
+<script>
+'use strict';
+
+// ─── FULLSCREEN ───────────────────────────────────────
+function requestFS() {
+  if (document.fullscreenElement || document.webkitFullscreenElement) return;
+  const el = document.documentElement;
+  if      (el.requestFullscreen)       el.requestFullscreen();
+  else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+  else if (el.mozRequestFullScreen)    el.mozRequestFullScreen();
+}
+
+// ─── AUDIO ────────────────────────────────────────────
+let _ac = null;
+const getAC = () => _ac || (_ac = new (window.AudioContext || window.webkitAudioContext)());
+
+function tick() {
+  const ctx = getAC();
+  const sr  = ctx.sampleRate;
+  const now = ctx.currentTime;
+
+  // Layer 1: hard high-frequency snap
+  const snapLen = Math.floor(sr * 0.011);
+  const snapBuf = ctx.createBuffer(1, snapLen, sr);
+  const sd = snapBuf.getChannelData(0);
+  for (let i = 0; i < snapLen; i++)
+    sd[i] = (Math.random() * 2 - 1) * Math.exp(-i / (snapLen * 0.15));
+
+  const snapSrc = ctx.createBufferSource();
+  snapSrc.buffer = snapBuf;
+  const hp = ctx.createBiquadFilter();
+  hp.type = 'highpass'; hp.frequency.value = 2400 + Math.random() * 700; hp.Q.value = 0.4;
+  const snapG = ctx.createGain(); snapG.gain.value = 0.52;
+  snapSrc.connect(hp); hp.connect(snapG); snapG.connect(ctx.destination);
+  snapSrc.start(now);
+
+  // Layer 2: short body transient
+  const bodyLen = Math.floor(sr * 0.007);
+  const bodyBuf = ctx.createBuffer(1, bodyLen, sr);
+  const bd = bodyBuf.getChannelData(0);
+  for (let i = 0; i < bodyLen; i++)
+    bd[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bodyLen * 0.28));
+
+  const bodySrc = ctx.createBufferSource();
+  bodySrc.buffer = bodyBuf;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass'; bp.frequency.value = 650 + Math.random() * 250; bp.Q.value = 1.4;
+  const bodyG = ctx.createGain(); bodyG.gain.value = 0.22;
+  bodySrc.connect(bp); bp.connect(bodyG); bodyG.connect(ctx.destination);
+  bodySrc.start(now);
+}
+
+// ─── DIGIT ────────────────────────────────────────────
+const BLANK = '\u00a0';
+const DUR   = 36;
+
+class Digit {
+  constructor(id) {
+    this.bt = document.getElementById(id + 'bt');
+    this.ft = document.getElementById(id + 'ft');
+    this.bb = document.getElementById(id + 'bb');
+    this.fb = document.getElementById(id + 'fb');
+    this.FT = this.ft.parentElement;
+    this.FB = this.fb.parentElement;
+    this.cur = BLANK;
+    this._sync(BLANK);
+  }
+
+  _sync(c) {
+    [this.bt, this.ft, this.bb, this.fb].forEach(el => el.textContent = c);
+    this.FT.style.transition = 'none';
+    this.FT.style.transform  = 'rotateX(0deg)';
+    this.FB.style.transition = 'none';
+    this.FB.style.transform  = 'rotateX(0deg)';
+  }
+
+  async flip(next) {
+    if (next === this.cur) return;
+    const prev = this.cur;
+
+    this.bt.textContent = next;
+    this.ft.textContent = prev;
+    this.bb.textContent = prev;
+    this.fb.textContent = next;
+
+    this.FT.style.transition = 'none';
+    this.FT.style.transform  = 'rotateX(0deg)';
+    this.FB.style.transition = 'none';
+    this.FB.style.transform  = 'rotateX(90deg)';
+
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    return new Promise(resolve => {
+      this.FT.style.transition = `transform ${DUR}ms linear`;
+      this.FT.style.transform  = 'rotateX(-90deg)';
+
+      setTimeout(() => {
+        this.bb.textContent = next;
+        this.FB.style.transition = `transform ${DUR}ms linear`;
+        this.FB.style.transform  = 'rotateX(0deg)';
+
+        setTimeout(() => {
+          this.cur = next;
+          this._sync(next);
+          resolve();
+        }, DUR + 5);
+      }, DUR + 5);
+    });
+  }
+}
+
+// ─── STATE ────────────────────────────────────────────
+const D1   = new Digit('d1');
+const D2   = new Digit('d2');
+let cur    = null;
+const used = new Set();
+let busy   = false;
+
+function digits(n) {
+  if (!n) return [BLANK, BLANK];
+  return n < 10
+    ? [BLANK, String(n)]
+    : [String(Math.floor(n / 10)), String(n % 10)];
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+async function spinTo(target) {
+  const start = cur ?? 0;
+  const seq   = [];
+  if (target > start) {
+    for (let n = start + 1; n <= target; n++) seq.push(n);
+  } else {
+    for (let n = start + 1; n <= 25; n++) seq.push(n);
+    for (let n = 1; n <= target; n++) seq.push(n);
+  }
+
+  let prev = start;
+  for (const n of seq) {
+    const [t, u]   = digits(n);
+    const [pt, pu] = digits(prev);
+    const flips = [];
+    if (t !== pt) flips.push(D1.flip(t));
+    if (u !== pu) flips.push(D2.flip(u));
+    if (flips.length) {
+      tick();
+      await Promise.all(flips);
+      await sleep(4);
+    }
+    prev = n;
+  }
+}
+
+function setHint() {
+  const rem = 25 - used.size;
+  const el  = document.getElementById('hint');
+  if (rem === 25) { el.textContent = '— [f] vollbild · klicken —'; return; }
+  if (rem === 0)  { el.textContent = '— fertig —'; return; }
+  el.textContent = rem + ' verbleibend';
+}
+
+// ─── EVENTS ───────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  if (e.key === 'f' || e.key === 'F') requestFS();
+});
+
+document.body.addEventListener('mousedown', async () => {
+  getAC();
+  if (busy) return;
+
+  const pool = [];
+  for (let i = 1; i <= 25; i++) if (!used.has(i)) pool.push(i);
+  if (!pool.length) return;
+
+  busy = true;
+  document.getElementById('hint').textContent = '';
+
+  const target = pool[Math.floor(Math.random() * pool.length)];
+  used.add(target);
+
+  await spinTo(target);
+  cur  = target;
+  busy = false;
+  setHint();
+});
+
+setHint();
+</script>
+</body>
+</html>
